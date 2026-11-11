@@ -1,0 +1,64 @@
+version: '3.8'
+
+networks:
+  dmz_web:
+    ipam:
+      config:
+        - subnet: 192.168.10.0/24
+  dmz_app:
+    ipam:
+      config:
+        - subnet: 192.168.20.0/24
+  lan_db:
+    ipam:
+      config:
+        - subnet: 10.0.50.0/24
+services:
+
+firewall_ubuntu:
+    build: .
+    container_name: fw_ubuntu
+    cap_add:
+      - NET_ADMIN
+ports:
+      - "2222:2222" #  PORTA DO SSH 
+      - "80:80"     # PORTA WEB EXTERNA
+      - "443:443"
+
+networks:
+      dmz_web:
+        ipv4_address: 192.168.10.254
+      dmz_app:
+        ipv4_address: 192.168.20.254
+      lan_db:
+        ipv4_address: 10.0.50.254
+        
+#DMZ 1 DO PROXY E CACHE
+
+proxy_web:
+    image: nginx:alpine
+    container_name: dmz1_proxy
+    networks:
+      dmz_web:
+        ipv4_address: 192.168.10.10
+
+#DMZ 2: SERVIDOR DA APLICAÇÃO (E-COMMERCE)
+
+backend_app:
+    image: php:8-apache
+    container_name: dmz2_app
+    networks:
+      dmz_app:
+        ipv4_address: 192.168.20.5
+
+# LAN: BANCO DE DADOS
+
+database:
+    image: postgres:15-alpine
+    container_name: lan_db
+    environment:
+      POSTGRES_PASSWORD: root_seguro
+    networks:
+      lan_db:
+        ipv4_address: 10.0.50.10
+
