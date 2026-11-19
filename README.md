@@ -5,9 +5,10 @@ entre camadas de uma aplicação de e-commerce.
 
 ## Estado atual
 
-Os scripts de segurança estão implementados e a estrutura YAML do Compose está
-válida. A implantação ainda deve ser validada funcionalmente com os serviços
-em execução.
+Os scripts de segurança estão implementados, a estrutura YAML do Compose está
+válida e o laboratório possui roteamento entre as três redes pelo firewall.
+As credenciais ainda são valores de desenvolvimento e devem ser substituídas
+antes de qualquer uso real.
 
 Também existem credenciais fixas apenas para desenvolvimento no
 [Dockerfile](Dockerfile) e no Compose. Elas devem ser substituídas por
@@ -47,9 +48,13 @@ O [scripts/firewall.sh](scripts/firewall.sh) exige execução como root e:
 - Permite DMZ aplicação → banco somente na porta PostgreSQL `5432`;
 - Registra pacotes bloqueados com limite de frequência.
 
-O script limpa as regras existentes antes de aplicar a política. Ele não é
-executado automaticamente pelo `CMD` atual da imagem; deve ser aplicado
-explicitamente após o container iniciar.
+O script limpa as regras existentes antes de aplicar a política. Ele é
+executado automaticamente pelo `CMD` do container `firewall_ubuntu` antes do
+início do SSH.
+
+As imagens do proxy, aplicação e banco incluem `iproute2` e rotas estáticas
+para os próximos segmentos. O firewall habilita `net.ipv4.ip_forward=1`, de
+modo que os fluxos entre redes atravessem sua cadeia `FORWARD`.
 
 ### Monitoramento de integridade
 
@@ -171,11 +176,59 @@ docker compose build firewall_ubuntu
 Depois dessas validações, os serviços podem ser iniciados com:
 
 ```bash
-docker compose up
+docker compose up -d --build
 ```
+
+## Testes de integração e isolamento
+
+Com os serviços em execução, confirme o estado:
+
+```bash
+docker compose ps
+docker exec fw_ubuntu cat /proc/sys/net/ipv4/ip_forward
+docker exec fw_ubuntu iptables -S FORWARD
+docker exec dmz1_proxy ip route
+docker exec dmz2_app ip route
+docker exec lan_db ip route
+```
+
+O encaminhamento deve retornar `1` e as rotas dos serviços devem apontar os
+segmentos remotos para o endereço do firewall.
+
+Teste os fluxos permitidos:
+
+```bash
+# Proxy -> aplicação: porta 80
+docker exec dmz1_proxy nc -z -w 3 192.168.20.5 80
+
+# Aplicação -> banco: porta 5432
+docker exec dmz2_app php -r \
+  '$s=@fsockopen("10.0.50.10",5432,$e,$m,5); exit($s===false ? 1 : 0);'
+```
+
+Teste a movimentação lateral que deve ser bloqueada:
+
+```bash
+if docker exec dmz1_proxy nc -z -w 3 10.0.50.10 5432; then
+  echo "Falha: proxy alcançou diretamente o banco"
+  exit 1
+fi
+echo "Bloqueio lateral: PASS"
+```
+
+O resultado esperado é:
+
+- Proxy → aplicação: permitido;
+- Aplicação → banco na porta `5432`: permitido;
+- Proxy → banco: bloqueado;
+- Portas não autorizadas: bloqueadas.
 
 ## Próximos passos
 
-1. Executar o firewall automaticamente no ciclo de inicialização do container.
-2. Substituir credenciais fixas por variáveis de ambiente ou Docker secrets.
-3. Realizar testes de conectividade entre as redes com os serviços em execução.
+1. Substituir credenciais fixas por variáveis de ambiente ou Docker secrets.
+2. Adicionar healthchecks para os serviços.
+3. Executar scans autorizados de portas e registrar os contadores do firewall.
+
+# FEEDBACK ROTINAS
+1. Arquitetura precisa ser vertical - firewall vai até DMZ 1, mas n comunica com restante, principalmente BD, fazer hardening de acord com as camadas
+2. DMZ 1, DMZ 2, LAN BANCO estão em redes diferentes, garantir comunicação entre cada componente

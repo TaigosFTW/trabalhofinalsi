@@ -20,6 +20,8 @@ services:
     container_name: fw_ubuntu
     cap_add:
       - NET_ADMIN
+    sysctls:
+      net.ipv4.ip_forward: "1"
     ports:
       - "2222:2222" # PORTA DO SSH
       - "80:80"     # PORTA WEB EXTERNA
@@ -34,26 +36,45 @@ services:
 
   # DMZ 1 DO PROXY E CACHE
   proxy_web:
-    image: nginx:alpine
+    build: ./docker/proxy
     container_name: dmz1_proxy
+    cap_add:
+      - NET_ADMIN
+    command:
+      - /bin/sh
+      - -c
+      - ip route add 192.168.20.0/24 via 192.168.10.254 && exec nginx -g 'daemon off;'
     networks:
       dmz_web:
         ipv4_address: 192.168.10.10
 
   # DMZ 2: SERVIDOR DA APLICAÇÃO (E-COMMERCE)
   backend_app:
-    image: php:8-apache
+    build: ./docker/app
     container_name: dmz2_app
+    cap_add:
+      - NET_ADMIN
+    command:
+      - /bin/sh
+      - -c
+      - ip route add 192.168.10.0/24 via 192.168.20.254 && ip route add 10.0.50.0/24 via 192.168.20.254 && exec apache2-foreground
     networks:
       dmz_app:
         ipv4_address: 192.168.20.5
 
   # LAN: BANCO DE DADOS
   database:
-    image: postgres:15-alpine
+    build: ./docker/database
     container_name: lan_db
+    cap_add:
+      - NET_ADMIN
     environment:
       POSTGRES_PASSWORD: root_seguro
+    entrypoint:
+      - /bin/sh
+      - -c
+    command:
+      - ip route add 192.168.20.0/24 via 10.0.50.254 && exec /usr/local/bin/docker-entrypoint.sh postgres
     networks:
       lan_db:
         ipv4_address: 10.0.50.10

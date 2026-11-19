@@ -22,4 +22,4 @@ RUN usermod -aG sudo devops
 COPY scripts/ /home/devops/scripts/
 RUN chmod +x /home/devops/scripts/*.sh && chown -R devops:devops /home/devops/scripts/
 
-CMD ["/usr/sbin/sshd", "-D"]
+CMD ["/bin/bash", "-c", "/home/devops/scripts/firewall.sh && exec /usr/sbin/sshd -D"]
