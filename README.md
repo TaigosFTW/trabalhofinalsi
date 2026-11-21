@@ -16,24 +16,48 @@ variáveis de ambiente ou secrets antes de qualquer uso real.
 
 ## Arquitetura planejada
 
-O projeto define três redes isoladas:
+## Visão geral da arquitetura
+```
+Internet ──► Firewall (fw_ubuntu) ──► LAN (bridge *lan*)
+                                             │
+                                             ├─► proxy_web (nginx) – **eth0** (lan)
+                                             │
+                                             └─► backend_app – **eth0** (lan)  ↔  **eth1** (lan_db)
+                                                         │                     │
+                                                         │                     └─► database (PostgreSQL) – **eth0** (lan_db)
+```
 
-| Rede | Sub-rede | Serviço | Endereço |
-| --- | --- | --- | --- |
-| `dmz_web` | `192.168.10.0/24` | Proxy Nginx | `192.168.10.10` |
-| `dmz_app` | `192.168.20.0/24` | PHP 8 com Apache | `192.168.20.5` |
-| `lan_db` | `10.0.50.0/24` | PostgreSQL 15 | `10.0.50.10` |
+- **Firewall** (`fw_ubuntu`) é o único ponto de entrada da Internet. Ele aceita apenas as portas 80, 443 (HTTP/HTTPS) e 2222 (SSH). Todas as outras portas são **DROP**.
+- **LAN (`lan`)** – rede interna **classe C** `192.168.10.0/24`. Conecta o firewall, o proxy e a interface *lan* do backend.
+- **LAN‑DB (`lan_db`)** – rede interna **classe C** `10.0.50.0/24`. Conecta a interface *lan_db* do backend e o container do PostgreSQL. Não há nenhuma rota que exponha essa rede à Internet.
+- **backend_app** possui **duas placas virtuais**:
+  - `eth0` (IP **192.168.10.5**) – comunica‑se apenas com o **proxy_web** na mesma bridge *lan*.
+  - `eth1` (IP **10.0.50.5**) – comunica‑se exclusivamente com o **database** na bridge *lan_db*.
+- **proxy_web** (nginx) recebe o tráfego externo do firewall e o encaminha para **backend_app** usando o IP da interface `eth0`.
+- **database** aceita conexões somente da sub‑rede `lan_db` na porta **5432**.
 
-O `firewall_ubuntu` está planejado como roteador central, com os endereços
-`192.168.10.254`, `192.168.20.254` e `10.0.50.254`.
-
-### Serviços planejados
-
-- **`firewall_ubuntu`**: Ubuntu 24.04 com `iptables`, ferramentas de rede,
-  OpenSSH, Nmap, GnuPG, sudo e Vim.
-- **`proxy_web`**: `nginx:alpine`, na DMZ web.
-- **`backend_app`**: `php:8-apache`, na DMZ da aplicação.
-- **`database`**: `postgres:15-alpine`, na LAN do banco de dados.
+```mermaid
+flowchart LR
+    subgraph Internet
+        I[Cliente]
+    end
+    subgraph FW[Firewall (fw_ubuntu)]
+        FW1[iptables] 
+    end
+    subgraph LAN[LAN (192.168.10.0/24)]
+        PROXY[proxy_web\\nnginx\\neth0: 192.168.10.10]
+        APP[backend_app\\neth0: 192.168.10.5]
+    end
+    subgraph LANDB[LAN‑DB (10.0.50.0/24)]
+        DB[database\\nPostgreSQL\\neth0: 10.0.50.10]
+        APPDB[backend_app\\neth1: 10.0.50.5]
+    end
+    I -->|HTTP/HTTPS| FW1 -->|Portas 80/443| PROXY
+    PROXY -->|proxy_pass http://192.168.10.5| APP
+    APP -->|SQL (TCP 5432)| APPDB
+    APPDB -->|SQL (TCP 5432)| DB
+    DB -->|Resposta SQL| APPDB -->|Resposta ao backend| APP -->|HTTP resposta| PROXY -->|HTTP resposta| FW1 -->|Resposta ao cliente| I
+```
 
 ## Scripts de segurança
 

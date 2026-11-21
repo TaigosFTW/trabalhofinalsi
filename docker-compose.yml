@@ -1,81 +1,122 @@
 version: '3.8'
 
 networks:
-  dmz_web:
+  lan:                     # rede interna comum ao firewall, nginx e backend
+    driver: bridge
     ipam:
       config:
         - subnet: 192.168.10.0/24
-  dmz_app:
-    ipam:
-      config:
-        - subnet: 192.168.20.0/24
-  lan_db:
+  lan_db:                 # rede exclusiva para o banco de dados
+    driver: bridge
     ipam:
       config:
         - subnet: 10.0.50.0/24
-services:
 
+services:
+  # -----------------------------------------------------------------
+  # Firewall – ponto de entrada da Internet
+  # -----------------------------------------------------------------
   firewall_ubuntu:
     build: .
     container_name: fw_ubuntu
-    cap_add:
-      - NET_ADMIN
+    cap_add: [NET_ADMIN]
     sysctls:
       net.ipv4.ip_forward: "1"
     ports:
-      - "2222:2222" # PORTA DO SSH
-      - "80:80"     # PORTA WEB EXTERNA
-      - "443:443"
+      - "2222:2222"   # SSH (admin)
+      - "80:80"       # HTTP externo (chega ao proxy)
+      - "443:443"     # HTTPS externo (chega ao proxy)
     networks:
-      dmz_web:
+      lan:
         ipv4_address: 192.168.10.254
-      dmz_app:
-        ipv4_address: 192.168.20.254
       lan_db:
         ipv4_address: 10.0.50.254
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+      restart_policy:
+        condition: on-failure
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:80"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
 
-  # DMZ 1 DO PROXY E CACHE
+  # -----------------------------------------------------------------
+  # Proxy reverso (nginx) – única rede lan
+  # -----------------------------------------------------------------
   proxy_web:
     build: ./docker/proxy
     container_name: dmz1_proxy
-    cap_add:
-      - NET_ADMIN
-    command:
-      - /bin/sh
-      - -c
-      - ip route add 192.168.20.0/24 via 192.168.10.254 && exec nginx -g 'daemon off;'
+    cap_add: [NET_ADMIN]
+    command: >
+      /bin/sh -c "exec nginx -g 'daemon off;'"
     networks:
-      dmz_web:
+      lan:
         ipv4_address: 192.168.10.10
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+      restart_policy:
+        condition: on-failure
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
 
-  # DMZ 2: SERVIDOR DA APLICAÇÃO (E-COMMERCE)
+  # -----------------------------------------------------------------
+  # Aplicação (e‑commerce) – duas interfaces
+  # -----------------------------------------------------------------
   backend_app:
     build: ./docker/app
     container_name: dmz2_app
-    cap_add:
-      - NET_ADMIN
-    command:
-      - /bin/sh
-      - -c
-      - ip route add 192.168.10.0/24 via 192.168.20.254 && ip route add 10.0.50.0/24 via 192.168.20.254 && exec apache2-foreground
+    cap_add: [NET_ADMIN]
+    command: >
+      /bin/sh -c "exec apache2-foreground"
     networks:
-      dmz_app:
-        ipv4_address: 192.168.20.5
+      lan:
+        ipv4_address: 192.168.10.5   # comunicação com o proxy
+      lan_db:
+        ipv4_address: 10.0.50.5      # acesso ao banco
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 512M
+      restart_policy:
+        condition: on-failure
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
 
-  # LAN: BANCO DE DADOS
+  # -----------------------------------------------------------------
+  # Banco de dados PostgreSQL – apenas na rede lan_db
+  # -----------------------------------------------------------------
   database:
     build: ./docker/database
     container_name: lan_db
-    cap_add:
-      - NET_ADMIN
+    cap_add: [NET_ADMIN]
     environment:
       POSTGRES_PASSWORD: root_seguro
-    entrypoint:
-      - /bin/sh
-      - -c
-    command:
-      - ip route add 192.168.20.0/24 via 10.0.50.254 && exec /usr/local/bin/docker-entrypoint.sh postgres
     networks:
       lan_db:
         ipv4_address: 10.0.50.10
-
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+      restart_policy:
+        condition: on-failure
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
