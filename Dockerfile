@@ -10,6 +10,9 @@ RUN apt-get update && apt-get install -y \
     gnupg \
     sudo \
     vim \
+    nginx \
+    curl \
+    openssl \
     && rm -rf /var/lib/apt/lists/*
 
 RUN mkdir /var/run/sshd
@@ -20,6 +23,12 @@ RUN useradd -m -s /bin/bash devops && echo "devops:ecommerce2026" | chpasswd
 RUN usermod -aG sudo devops
 
 COPY scripts/ /home/devops/scripts/
-RUN chmod +x /home/devops/scripts/*.sh && chown -R devops:devops /home/devops/scripts/
+COPY docker/firewall/nginx.conf /etc/nginx/conf.d/default.conf
+COPY docker/firewall/container-entrypoint.sh /usr/local/sbin/container-entrypoint
+RUN chmod 755 /home/devops/scripts/*.sh /usr/local/sbin/container-entrypoint \
+    && chown -R root:root /home/devops/scripts \
+    && rm -f /etc/nginx/sites-enabled/default \
+    && mkdir -p /run/nginx
 
-CMD ["/bin/bash", "-c", "/home/devops/scripts/firewall.sh && exec /usr/sbin/sshd -D"]
+ENTRYPOINT ["/usr/local/sbin/container-entrypoint"]
+CMD ["/usr/sbin/sshd", "-D"]

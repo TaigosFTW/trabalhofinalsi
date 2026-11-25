@@ -1,15 +1,16 @@
+import os
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 
-TARGET_IP = "192.168.10.10"
-TARGET_PORT = 80
+TARGET_HOST = os.environ.get("TARGET_HOST", "127.0.0.1")
+TARGET_PORT = int(os.environ.get("TARGET_PORT", "80"))
 REQUEST_COUNT = 3000
 TIMEOUT_SECONDS = 10
 
 
 def main() -> None:
-    url = f"http://{TARGET_IP}:{TARGET_PORT}/"
+    url = f"http://{TARGET_HOST}:{TARGET_PORT}/"
     successful = 0
     failed = 0
     status_codes: dict[int, int] = {}
