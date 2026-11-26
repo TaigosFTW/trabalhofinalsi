@@ -66,8 +66,8 @@ case "${1:-}" in
     else
       registrar_log "ALERTA: Politica padrao do firewall foi alterada!"
       exit 1
-    
-    ;
+    fi
+    ;;
 
   *)
     echo "Uso: $0 init | check"
