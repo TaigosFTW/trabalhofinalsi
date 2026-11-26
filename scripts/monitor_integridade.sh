@@ -1,105 +1,76 @@
 #!/usr/bin/env bash
+# ==============================================================================
+# Monitoramento simples de integridade e firewall (Pilar: Integridade - CID)
+# Uso:
+#   ./monitor_integridade.sh init   -> cria a linha de base (hashes SHA-256)
+#   ./monitor_integridade.sh check  -> valida arquivos criticos e o firewall
+# ==============================================================================
 
-set -euo pipefail
+# Encerra o script se algum comando falhar
+set -e
 
-readonly DEFAULT_MANIFEST="/var/lib/integrity/sha256sums"
-readonly DEFAULT_TARGETS=(
-  "/home/devops/scripts"
+# Arquivo com os hashes originais (somente root acessa)
+MANIFESTO="/var/lib/integridade.sha256"
+
+# Arquivo de log simples com data e hora das verificacoes
+LOG="/var/log/integridade.log"
+
+# Arquivos essenciais monitorados:
+# - firewall.sh      : regras de seguranca do firewall
+# - sshd_config      : configuracao do servidor SSH
+# - /etc/environment : variaveis de ambiente do sistema
+# - /etc/passwd      : lista de usuarios (detecta contas criadas sem permissao)
+ARQUIVOS=(
+  "/home/devops/scripts/firewall.sh"
   "/etc/ssh/sshd_config"
+  "/etc/environment"
+  "/etc/passwd"
 )
 
-usage() {
-  echo "Uso: $0 init|check [manifesto] [arquivo ou diretório ...]" >&2
-  exit 2
+# Exibe a mensagem na tela e grava no log com data e hora
+registrar_log() {
+  echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" | tee -a "$LOG"
 }
 
-[[ $# -ge 1 ]] || usage
-
-action="$1"
-manifest="${2:-$DEFAULT_MANIFEST}"
-shift
-shift || true
-
-if [[ $# -eq 0 ]]; then
-  targets=("${DEFAULT_TARGETS[@]}")
-else
-  targets=("$@")
-fi
-
-collect_files() {
-  local target
-
-  for target in "${targets[@]}"; do
-    if [[ -f "$target" ]]; then
-      printf '%s\n' "$target"
-    elif [[ -d "$target" ]]; then
-      find "$target" -type f -print
-    else
-      echo "Alvo não encontrado: $target" >&2
-      return 1
-    fi
-  done | sort -u
-}
-
-case "$action" in
+case "${1:-}" in
   init)
-    mapfile -t files < <(collect_files)
-    [[ ${#files[@]} -gt 0 ]] || {
-      echo "Nenhum arquivo encontrado para monitorar." >&2
-      exit 1
-    }
+    # Gera o hash SHA-256 de cada arquivo listado e salva no manifesto
+    sha256sum "${ARQUIVOS[@]}" > "$MANIFESTO"
 
-    mkdir -p "$(dirname "$manifest")"
-    temporary_manifest="$(mktemp "${manifest}.XXXXXX")"
-    trap 'rm -f "$temporary_manifest"' EXIT
+    # Permisao 600: apenas o root pode ler ou alterar o manifesto (menor privilegio)
+    chmod 600 "$MANIFESTO"
 
-    {
-      echo "# integrity-manifest-v1"
-      for target in "${targets[@]}"; do
-        [[ -d "$target" ]] && echo "# target-dir: $target"
-      done
-      sha256sum "${files[@]}"
-    } > "$temporary_manifest"
-
-    chmod 600 "$temporary_manifest"
-    mv "$temporary_manifest" "$manifest"
-    echo "Manifesto criado: $manifest"
+    registrar_log "INIT: Manifesto de integridade criado em $MANIFESTO"
     ;;
 
   check)
-    [[ -f "$manifest" ]] || {
-      echo "Manifesto não encontrado: $manifest" >&2
-      exit 1
-    }
-
-    if ! sha256sum -c --strict "$manifest"; then
-      echo "Falha de integridade detectada." >&2
+    # Garante que o manifesto foi criado antes de tentar validar
+    if [[ ! -f "$MANIFESTO" ]]; then
+      registrar_log "ERRO: Manifesto nao encontrado. Execute '$0 init' primeiro."
       exit 1
     fi
 
-    expected_files="$(mktemp)"
-    current_files="$(mktemp)"
-    trap 'rm -f "$expected_files" "$current_files"' EXIT
-
-    awk 'substr($0, 1, 1) != "#" { print substr($0, 67) }' "$manifest" |
-      sort -u > "$expected_files"
-
-    while IFS= read -r target_dir; do
-      find "$target_dir" -type f
-    done < <(sed -n 's/^# target-dir: //p' "$manifest") |
-      sort -u > "$current_files"
-
-    additions="$(comm -13 "$expected_files" "$current_files")"
-    if [[ -n "$additions" ]]; then
-      echo "Falha de integridade: arquivo novo detectado." >&2
-      printf '%s\n' "$additions" >&2
+    # 1. Confere se algum arquivo critico foi alterado ou removido
+    if sha256sum -c "$MANIFESTO" --quiet; then
+      registrar_log "OK: Integridade dos arquivos criticos preservada."
+    else
+      registrar_log "ALERTA: Alteracao detectada em arquivo critico!"
       exit 1
     fi
 
-    echo "Integridade validada: nenhum arquivo novo detectado."
-    ;;
+    # 2. Monitoramento simples do firewall: confirma que as politicas padrao continuam DROP
+    if iptables -S | grep -q -- "-P INPUT DROP" && \
+       iptables -S | grep -q -- "-P FORWARD DROP" && \
+       iptables -S | grep -q -- "-P OUTPUT DROP"; then
+      registrar_log "OK: Firewall ativo com politicas padrao DROP."
+    else
+      registrar_log "ALERTA: Politica padrao do firewall foi alterada!"
+      exit 1
+    
+    ;
 
   *)
-    usage
+    echo "Uso: $0 init | check"
+    exit 1
     ;;
 esac
