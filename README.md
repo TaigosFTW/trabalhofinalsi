@@ -1,20 +1,24 @@
 # Trabalho Final de Segurança da Informação
 
-## Arquitetura atual
+Laboratório Docker para demonstrar filtragem de tráfego entre serviços,
+segmentação de redes e validações automatizadas de conectividade.
 
-O projeto acompanha a topologia definida em `docker-compose.yml`. 
+## Arquitetura
 
 ```text
 Cliente
-  │ HTTP :80 / HTTPS :443
+  │ HTTP :80 / HTTPS :443 (portas publicadas no host)
   ▼
-firewall_ubuntu (192.168.10.254, 10.0.50.254)
-  │ proxy reverso local via HTTP
+firewall_ubuntu / fw_ubuntu
+  │ HTTP :80
   ▼
-proxy_web (192.168.10.10) ──HTTP──► backend_app (192.168.10.5)
-                                             │ PostgreSQL :5432
-                                             ▼
-                                      database (10.0.50.10)
+proxy_web (192.168.10.10)
+  │ HTTP :80
+  ▼
+backend_app (192.168.10.5 / 10.0.50.5)
+  │ PostgreSQL :5432
+  ▼
+database / lan_db (10.0.50.10)
 ```
 
 | Rede Docker | Sub-rede | Serviços conectados |
@@ -22,60 +26,65 @@ proxy_web (192.168.10.10) ──HTTP──► backend_app (192.168.10.5)
 | `lan` | `192.168.10.0/24` | Firewall, proxy e aplicação |
 | `lan_db` | `10.0.50.0/24` | Firewall, aplicação e banco |
 
-O proxy e a aplicação compartilham a rede `lan`; a aplicação e o banco
-compartilham `lan_db`. Portanto, o tráfego entre pares na mesma bridge Docker
-não é roteado pelo firewall central. Para respeitar essa topologia sem alterar
-o Compose, as regras de acesso entre pares são aplicadas nos próprios
-containers: proxy, aplicação e banco.
+O firewall tem os endereços `192.168.10.254` em `lan` e `10.0.50.254` em
+`lan_db`. O proxy e a aplicação compartilham a rede `lan`; a aplicação e o
+banco compartilham `lan_db`. O tráfego entre serviços na mesma bridge Docker
+não passa pelo firewall central. Por isso, os filtros locais nos containers
+proxy, aplicação e banco restringem esses fluxos.
 
-O firewall recebe as portas publicadas pelo host, aplica as políticas locais e
-encaminha HTTP/HTTPS ao proxy reverso. O TLS usa um certificado autoassinado
-gerado em runtime, apenas para o laboratório. O SSH administrativo escuta na
-porta `2222`.
+O firewall publica somente as portas HTTP `80` e HTTPS `443` do host. Ele
+termina o TLS e encaminha as requisições ao proxy reverso por HTTP. O
+certificado é autoassinado e gerado durante a inicialização, apenas para uso
+no laboratório. Não há acesso SSH publicado ou configurado no firewall.
 
 ## Regras de acesso
 
-- Firewall: entrada SSH `2222` e HTTP/HTTPS `80/443`; saída HTTP somente para
-  `proxy_web`; `FORWARD` bloqueado.
-- Proxy: aceita HTTP do firewall e pode iniciar conexões HTTP para a aplicação.
-- Aplicação: aceita HTTP somente do proxy e pode iniciar conexões PostgreSQL
-  somente para `10.0.50.10:5432`.
-- Banco: aceita PostgreSQL somente da aplicação `10.0.50.5`.
-- As políticas locais `INPUT` e `OUTPUT` dos containers são `DROP` por padrão,
-  com loopback e conexões estabelecidas permitidos.
+- Firewall: entrada TCP nas portas `80/443`; saída HTTP somente para o proxy;
+  política `FORWARD` em `DROP`.
+- Proxy: aceita HTTP do firewall e inicia conexões HTTP para a aplicação.
+- Aplicação: aceita HTTP do proxy e inicia conexões PostgreSQL somente para
+  `10.0.50.10:5432`.
+- Banco: aceita PostgreSQL somente da aplicação (`10.0.50.5`).
+- As políticas locais `INPUT` e `OUTPUT` são `DROP` por padrão, permitindo
+  loopback, conexões estabelecidas e os fluxos explicitamente autorizados.
 
-Essas regras reduzem o acesso lateral dentro das bridges. Isso não transforma
-o firewall central em roteador para o tráfego entre serviços que compartilham
-uma bridge; para obter esse desenho seria necessário mudar a topologia do
-Compose, o que este trabalho não faz.
+Essas regras reduzem o acesso lateral dentro das bridges, mas não fazem do
+firewall central um roteador para todo o tráfego entre serviços. As regras
+locais nos containers são parte necessária da topologia atual.
 
-## Arquivos relevantes
+## Estrutura do repositório
 
 ```text
 .
 ├── Dockerfile
 ├── docker-compose.yml
 ├── docker/
-│   ├── app/          # Imagem da aplicação e filtro local
-│   ├── database/     # Imagem PostgreSQL e filtro local
-│   ├── firewall/     # Proxy de borda HTTP/HTTPS
+│   ├── app/          # Aplicação PHP/Apache e filtro local
+│   ├── database/     # PostgreSQL e filtro local
+│   ├── firewall/     # Firewall de borda e proxy HTTP/HTTPS
 │   └── proxy/        # Nginx reverso e filtro local
 ├── scripts/
-│   ├── firewall.sh
-│   └── monitor_integridade.sh
+│   └── firewall.sh
 └── test/
-    └── stress/
-        └── stress_test.py
+    ├── stress/
+    │   └── stress_test.py
+    └── validation/
+        ├── teste.bash
+        ├── testes_estaticos_seguranca.sh
+        └── testes_integracao_rede.sh
 ```
 
 ## Pré-requisitos
 
-- Docker Engine;
-- Docker Compose v2 (`docker compose`);
-- Bash e `curl` no host;
-- Permissão para executar containers com `NET_ADMIN`.
+- Docker Engine e Docker Compose v2 (`docker compose`);
+- Bash e Python 3 no host;
+- `curl` no host para os testes HTTP/HTTPS;
+- permissão para usar o Docker e executar containers com a capacidade
+  `NET_ADMIN`.
 
 ## Construir e iniciar
+
+Na raiz do repositório:
 
 ```bash
 docker compose config --quiet
@@ -84,16 +93,21 @@ docker compose up -d
 docker compose ps
 ```
 
-Espere até os serviços aparecerem como `healthy`. Para ver detalhes:
+Os testes de integração precisam que `proxy_web`, `backend_app` e `lan_db`
+estejam em execução. Consulte o estado e os logs dos serviços com:
 
 ```bash
 docker compose ps
 docker compose logs --tail=100 firewall_ubuntu proxy_web backend_app database
 ```
 
-## Testes funcionais
+Para encerrar e remover containers e redes:
 
-### Entrada HTTP e HTTPS
+```bash
+docker compose down
+```
+
+## Verificação funcional
 
 O endpoint HTTP deve responder com a página da aplicação:
 
@@ -101,63 +115,62 @@ O endpoint HTTP deve responder com a página da aplicação:
 curl -fsS http://localhost/ | grep -q "Loja de demonstração"
 ```
 
-O HTTPS de laboratório usa certificado autoassinado; `-k` desativa apenas a
-verificação de confiança do certificado durante este teste:
+O certificado HTTPS é autoassinado. A opção `-k` ignora a validação de
+confiança apenas neste teste de laboratório:
 
 ```bash
 curl -kfsS https://localhost/ | grep -q "Loja de demonstração"
 ```
 
-### Fluxos permitidos
+## Testes automatizados de segurança
 
-Proxy → aplicação na porta HTTP:
+### Testes estáticos
 
-```bash
-docker exec proxy_web curl -fsS http://192.168.10.5/ \
-  | grep -q "Loja de demonstração"
-```
-
-Aplicação → PostgreSQL na porta `5432`:
+Não precisam dos containers em execução. Validam o Compose, as portas
+publicadas, privilégios e capacidades configurados, montagem do socket Docker,
+senha literal do PostgreSQL e sintaxe dos scripts Bash:
 
 ```bash
-docker exec backend_app php -r \
-  '$s=@fsockopen("10.0.50.10",5432,$e,$m,3); if (!$s) {fwrite(STDERR,"DB indisponível: $m\n"); exit(1);} fclose($s);'
+bash test/validation/testes_estaticos_seguranca.sh
 ```
 
-### Fluxos que devem ser bloqueados
+No estado atual, esse teste sinaliza a senha literal de `POSTGRES_PASSWORD`
+definida em `docker-compose.yml` e termina com falha até que ela seja
+substituída por um mecanismo de configuração mais seguro.
 
-Proxy → aplicação em porta diferente de HTTP:
+### Testes de integração da rede
+
+Execute depois de iniciar o laboratório. O script verifica que os fluxos
+autorizados funcionam e que os demais são bloqueados. Para testar o acesso
+não autorizado ao banco, cria um peer temporário na rede `lan_db` usando a
+imagem local da aplicação; o container temporário é removido ao terminar.
 
 ```bash
-if docker exec proxy_web curl --connect-timeout 2 -fsS \
-  http://192.168.10.5:22/ >/dev/null 2>&1; then
-  echo "FALHA: proxy alcançou porta não autorizada da aplicação"
-  exit 1
-fi
-echo "Bloqueio proxy -> aplicação:22: PASS"
+bash test/validation/testes_integracao_rede.sh
 ```
 
-Aplicação → PostgreSQL em porta diferente de `5432`:
+São verificados estes fluxos:
+
+- Permitidos: proxy → aplicação TCP `80`; aplicação → PostgreSQL TCP `5432`.
+- Bloqueados: proxy → aplicação TCP `22` e `443`; aplicação → PostgreSQL TCP
+  `5433` e `5434`; peer temporário → PostgreSQL TCP `5432`.
+
+O teste termina com código diferente de zero quando uma expectativa não é
+atendida ou quando os containers necessários não estão ativos.
+
+### Validação da porta SSH
+
+O teste abaixo verifica que a porta administrativa `2222` não está publicada
+no Compose nem liberada no firewall ativo. Requer o container do firewall em
+execução:
 
 ```bash
-docker exec backend_app php -r \
-  '$s=@fsockopen("10.0.50.10",5433,$e,$m,3); if ($s) {fclose($s); exit(1);} echo "Bloqueio aplicação -> banco:5433: PASS\n";'
+bash test/validation/teste.bash
 ```
 
-Um peer temporário na rede do banco, que não seja a aplicação autorizada,
-também deve ser bloqueado:
+### Inspeção manual
 
-```bash
-if docker run --rm --network trabalhofinalsi_lan_db \
-  --entrypoint /bin/sh busybox:1.36 \
-  -c 'nc -z -w 2 10.0.50.10 5432'; then
-  echo "FALHA: peer não autorizado conectou ao PostgreSQL"
-  exit 1
-fi
-echo "Bloqueio de peer não autorizado: PASS"
-```
-
-### Regras e healthchecks
+Para inspecionar as regras carregadas:
 
 ```bash
 docker exec fw_ubuntu iptables -S
@@ -168,60 +181,35 @@ docker inspect --format '{{.Name}}: {{.State.Health.Status}}' \
   fw_ubuntu proxy_web backend_app lan_db
 ```
 
-Confirme as políticas `INPUT`/`OUTPUT` em `DROP` e as permissões limitadas às
-origens, destinos e portas descritos acima.
+## Teste de carga
 
-## Teste de carga controlado
-
-O script envia 3.000 requisições sequenciais para o serviço local. Execute
-somente contra este laboratório:
+O script envia 3.000 requisições sequenciais. Execute somente contra este
+laboratório:
 
 ```bash
 python3 test/stress/stress_test.py
 ```
 
-Para mudar o destino de teste:
+Para definir explicitamente o destino:
 
 ```bash
 TARGET_HOST=127.0.0.1 TARGET_PORT=80 \
   python3 test/stress/stress_test.py
 ```
 
-## Monitoramento de integridade
-
-Criar um manifesto e verificá-lo:
-
-```bash
-test_dir="$(mktemp -d)"
-printf 'conteúdo inicial\n' > "$test_dir/config"
-bash scripts/monitor_integridade.sh init "$test_dir/manifest" "$test_dir"
-bash scripts/monitor_integridade.sh check "$test_dir/manifest"
-rm -rf "$test_dir"
-```
-
-O comando `check` deve retornar código diferente de zero se um arquivo
-monitorado for alterado, removido ou adicionado.
-
-## Verificações rápidas
-
-```bash
-bash -n scripts/firewall.sh scripts/monitor_integridade.sh \
-  docker/firewall/container-entrypoint.sh \
-  docker/proxy/container-entrypoint.sh \
-  docker/app/container-entrypoint.sh \
-  docker/database/container-entrypoint.sh
-git diff --check
-docker compose config --quiet
-```
+Esse teste sequencial não equivale a um teste distribuído de estresse nem a
+uma avaliação de disponibilidade.
 
 ## Limitações e cuidados
 
-- As credenciais de desenvolvimento continuam definidas no Compose/Dockerfile;
-  não use esses valores fora do laboratório.
+- `POSTGRES_PASSWORD` está definido com um valor literal no Compose; o teste
+  estático detecta essa condição. As configurações atuais são somente para
+  laboratório e não devem ser reutilizadas em produção.
 - O certificado HTTPS é autoassinado e não é adequado para produção.
-- O Compose conecta os containers em bridges compartilhadas; os filtros
-  locais limitam os serviços, mas não fornecem inspeção central de todos os
-  pacotes inter-container.
-- `docker compose down` encerra e remove os containers e as redes do projeto.
-- O teste de carga é sequencial e não equivale a um teste de estresse
-  distribuído ou a uma avaliação de disponibilidade.
+- O tráfego entre o proxy e a aplicação, e entre a aplicação e o banco, usa
+  HTTP/TCP sem TLS dentro das redes Docker.
+- Os containers usam `NET_ADMIN` para configurar seus filtros locais.
+- As bridges compartilhadas não fornecem inspeção centralizada de todo o
+  tráfego entre containers.
+- O teste de integração valida fluxos específicos desta topologia; não é um
+  teste de penetração abrangente.
