@@ -23,6 +23,7 @@ services:
     sysctls:
       net.ipv4.ip_forward: "1"
     ports:
+      - "2222:2222"   # SSH (admin)
       - "80:80"       # HTTP externo (chega ao proxy)
       - "443:443"     # HTTPS externo (chega ao proxy)
     networks:
