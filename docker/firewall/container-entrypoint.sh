@@ -12,16 +12,13 @@ if [[ ! -s /run/nginx/lab.crt || ! -s /run/nginx/lab.key ]]; then
   chmod 600 /run/nginx/lab.key
 fi
 
-nginx -t
-/usr/sbin/sshd -D &
-sshd_pid=$!
+nginx -ts
 nginx -g "daemon off;" &
 nginx_pid=$!
 
 terminate() {
   kill "$nginx_pid" 2>/dev/null || true
-  kill "$sshd_pid" 2>/dev/null || true
 }
 trap terminate EXIT
 
-wait -n "$sshd_pid" "$nginx_pid"
+wait -n "$nginx_pid"

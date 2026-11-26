@@ -21,7 +21,6 @@ iptables -A OUTPUT -o lo -j ACCEPT
 iptables -A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 iptables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 
-iptables -A INPUT -p tcp --dport 2222 -m conntrack --ctstate NEW -j ACCEPT
 iptables -A INPUT -p tcp -m multiport --dports 80,443 \
   -m conntrack --ctstate NEW -j ACCEPT
 iptables -A OUTPUT -d "${PROXY_IP}" -p tcp --dport 80 \
