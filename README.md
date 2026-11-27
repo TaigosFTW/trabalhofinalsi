@@ -1,161 +1,119 @@
 # Trabalho Final de Segurança da Informação
 
-Laboratório Docker para estudar segmentação de rede, firewall e comunicação
-entre camadas de uma aplicação de e-commerce.
+Laboratório Docker Compose para demonstrar segmentação de rede, filtragem com
+`iptables` e comunicação entre um proxy Nginx, uma aplicação PHP e PostgreSQL.
+É um ambiente didático, não uma configuração pronta para produção.
 
-## Estado atual
+## Arquitetura atual
 
-Os scripts de segurança estão implementados, a estrutura YAML do Compose está
-válida e o laboratório utiliza duas redes isoladas (`lan` e `lan_db`), com o
-firewall como único ponto de entrada da Internet.
-As credenciais ainda são valores de desenvolvimento e devem ser substituídas
-antes de qualquer uso real.
+![Diagrama da arquitetura de rede e segmentação Docker Compose](Diagrama.jpg)
 
-Também existem credenciais fixas apenas para desenvolvimento no
-[Dockerfile](Dockerfile) e no Compose. Elas devem ser substituídas por
-variáveis de ambiente ou secrets antes de qualquer uso real.
+O Compose cria duas redes bridge:
 
-## Arquitetura planejada
+| Rede | Sub-rede | Serviços conectados |
+| --- | --- | --- |
+| `lan` | `192.168.10.0/24` | `firewall_ubuntu`, `proxy_web`, `backend_app` |
+| `lan_db` | `10.0.50.0/24` | `backend_app`, `database` |
 
-## Visão geral da arquitetura
-```
-Internet ──► Firewall (fw_ubuntu) ──► LAN (bridge *lan*)
-                                             │
-                                             ├─► proxy_web (nginx) – **eth0** (lan)
-                                             │
-                                             └─► backend_app – **eth0** (lan)  ↔  **eth1** (lan_db)
-                                                         │                     │
-                                                         │                     └─► database (PostgreSQL) – **eth0** (lan_db)
-```
+Endereços configurados:
 
-- **Firewall** (`fw_ubuntu`) é o único ponto de entrada da Internet. Ele aceita apenas as portas 80, 443 (HTTP/HTTPS) e 2222 (SSH). Todas as outras portas são **DROP**.
-- **LAN (`lan`)** – rede interna **classe C** `192.168.10.0/24`. Conecta o firewall, o proxy e a interface *lan* do backend.
-- **LAN‑DB (`lan_db`)** – rede interna **classe C** `10.0.50.0/24`. Conecta a interface *lan_db* do backend e o container do PostgreSQL. Não há nenhuma rota que exponha essa rede à Internet.
-- **backend_app** possui **duas placas virtuais**:
-  - `eth0` (IP **192.168.10.5**) – comunica‑se apenas com o **proxy_web** na mesma bridge *lan*.
-  - `eth1` (IP **10.0.50.5**) – comunica‑se exclusivamente com o **database** na bridge *lan_db*.
-- **proxy_web** (nginx) recebe o tráfego externo do firewall e o encaminha para **backend_app** usando o IP da interface `eth0`.
-- **database** aceita conexões somente da sub‑rede `lan_db` na porta **5432**.
+| Serviço | Container | Endereço |
+| --- | --- | --- |
+| `firewall_ubuntu` | `fw_ubuntu` | `192.168.10.254` em `lan` |
+| `proxy_web` | `lan_proxy` | `192.168.10.10` em `lan` |
+| `backend_app` | `lan_app` | `192.168.10.5` em `lan`; `10.0.50.5` em `lan_db` |
+| `database` | `lan_db` | `10.0.50.10` em `lan_db` |
 
-```mermaid
-flowchart LR
-    subgraph Internet
-        I[Cliente]
-    end
-    subgraph FW[Firewall (fw_ubuntu)]
-        FW1[iptables] 
-    end
-    subgraph LAN[LAN (192.168.10.0/24)]
-        PROXY[proxy_web\\nnginx\\neth0: 192.168.10.10]
-        APP[backend_app\\neth0: 192.168.10.5]
-    end
-    subgraph LANDB[LAN‑DB (10.0.50.0/24)]
-        DB[database\\nPostgreSQL\\neth0: 10.0.50.10]
-        APPDB[backend_app\\neth1: 10.0.50.5]
-    end
-    I -->|HTTP/HTTPS| FW1 -->|Portas 80/443| PROXY
-    PROXY -->|proxy_pass http://192.168.10.5| APP
-    APP -->|SQL (TCP 5432)| APPDB
-    APPDB -->|SQL (TCP 5432)| DB
-    DB -->|Resposta SQL| APPDB -->|Resposta ao backend| APP -->|HTTP resposta| PROXY -->|HTTP resposta| FW1 -->|Resposta ao cliente| I
-```
+O firewall está conectado somente a `lan`. O tráfego da aplicação para o banco
+segue diretamente pela rede Docker `lan_db`, não atravessa o firewall. O
+firewall configura políticas padrão `DROP`, regras de encaminhamento para o
+tráfego web e DNAT das portas publicadas para o proxy. A configuração SSH
+permite novas conexões apenas do endereço `203.0.113.45/32` definido em
+`scripts/firewall.sh`.
 
-## Scripts de segurança
+O Nginx está configurado para ouvir apenas na porta 80. Embora o Compose publique
+a porta 443 e o firewall tenha uma regra DNAT para ela, não há listener TLS
+configurado; HTTPS não está funcional nesta versão. A aplicação exibe uma
+resposta de texto e testa se consegue abrir uma conexão TCP com o PostgreSQL;
+ela não implementa operações SQL nem uma loja virtual completa.
 
-### Firewall
-
-O [scripts/firewall.sh](scripts/firewall.sh) exige execução como root e:
-
-- Define `DROP` como política padrão em `INPUT`, `OUTPUT` e `FORWARD`;
-- Permite loopback e conexões `ESTABLISHED,RELATED`;
-- Permite SSH na porta `2222` e HTTP/HTTPS nas portas `80/443`;
-- Permite `lan` → `lan` (proxy → aplicação) nas portas `80/443`;
-- Permite `lan` → `lan_db` (aplicação → banco) somente na porta PostgreSQL `5432`;
-- Registra pacotes bloqueados com limite de frequência.
-
-O script limpa as regras existentes antes de aplicar a política. Ele é
-executado automaticamente pelo `CMD` do container `firewall_ubuntu` antes do
-início do SSH.
-
-As imagens do proxy, aplicação e banco incluem `iproute2` e rotas estáticas
-para os próximos segmentos. O firewall habilita `net.ipv4.ip_forward=1`, de
-modo que os fluxos entre redes atravessem sua cadeia `FORWARD`.
-
-### Monitoramento de integridade
-
-O [scripts/monitor_integridade.sh](scripts/monitor_integridade.sh) suporta:
+## Estrutura do repositório
 
 ```text
-init  [manifesto] [arquivo ou diretório ...]
-check [manifesto] [arquivo ou diretório ...]
+.
+├── Dockerfile                     # imagem Ubuntu do firewall e servidor SSH
+├── docker-compose.yml             # serviços, redes, portas e healthchecks
+├── docker/
+│   ├── app/
+│   │   ├── Dockerfile              # Apache/PHP
+│   │   └── index.php               # endpoint e teste de conexão TCP ao banco
+│   ├── database/
+│   │   └── Dockerfile              # PostgreSQL
+│   └── proxy/
+│       ├── Dockerfile              # Nginx
+│       └── default.conf            # proxy reverso para a aplicação
+├── scripts/
+│   ├── firewall.sh                 # regras iptables, DNAT e logging
+│   └── monitor_integridade.sh      # manifesto SHA-256 e verificação do firewall
+└── test/
+    └── stress/
+        └── stress_test.py          # teste sequencial de 3.000 requisições HTTP
 ```
-
-`init` cria um manifesto SHA-256. `check` detecta arquivos alterados,
-removidos ou adicionados e retorna código diferente de zero quando encontra
-uma divergência.
 
 ## Pré-requisitos
 
-- Bash;
-- Docker Engine;
+- Docker Engine em execução;
 - Docker Compose v2 (`docker compose`);
-- Permissão para executar containers com `NET_ADMIN` nos testes do firewall.
+- Bash e Python 3 para validar/executar os scripts locais.
 
-## Validação dos scripts
+O container do firewall requer a capacidade `NET_ADMIN`, já declarada no
+Compose, e suporte do host a `net.ipv4.ip_forward`.
 
-### 1. Sintaxe
+## Executar o projeto
+
+Na raiz do repositório, valide a configuração e construa/inicie os serviços:
+
+```bash
+docker compose config --quiet
+docker compose up -d --build
+```
+
+Confira o estado e acesse a aplicação:
+
+```bash
+docker compose ps
+curl -i http://localhost/
+```
+
+Uma resposta HTTP `200` deve incluir `E-commerce Backend (lan_app) - ONLINE` e
+`Conexao com Banco de Dados (10.0.50.10:5432 via eth1): OK`. Se a conexão com o
+banco falhar, o endpoint retorna HTTP `503`.
+
+Para acompanhar os logs e encerrar o laboratório:
+
+```bash
+docker compose logs -f
+docker compose down
+```
+
+`docker compose down` remove os containers e as redes criadas pelo Compose.
+
+## Validar e testar
+
+### Sintaxe e configuração
 
 ```bash
 bash -n scripts/firewall.sh scripts/monitor_integridade.sh
+python3 -m py_compile test/stress/stress_test.py
+docker compose config --quiet
 git diff --check
 ```
 
-### 2. Teste do monitor de integridade
+### Construção e regras do firewall
 
-O teste abaixo verifica estado original, alteração, restauração, remoção e
-adição de arquivos:
-
-```bash
-set -u
-test_dir="$(mktemp -d)"
-trap 'rm -rf "$test_dir"' EXIT
-mkdir "$test_dir/critical"
-
-printf 'original\n' > "$test_dir/critical/config.conf"
-printf 'stable\n' > "$test_dir/critical/policy.conf"
-
-bash scripts/monitor_integridade.sh init "$test_dir/manifest" \
-  "$test_dir/critical"
-bash scripts/monitor_integridade.sh check "$test_dir/manifest"
-
-printf 'altered\n' > "$test_dir/critical/config.conf"
-if bash scripts/monitor_integridade.sh check "$test_dir/manifest"; then
-  echo "Falha: alteração não detectada"
-  exit 1
-fi
-
-printf 'original\n' > "$test_dir/critical/config.conf"
-bash scripts/monitor_integridade.sh check "$test_dir/manifest"
-
-rm "$test_dir/critical/policy.conf"
-if bash scripts/monitor_integridade.sh check "$test_dir/manifest"; then
-  echo "Falha: remoção não detectada"
-  exit 1
-fi
-
-printf 'stable\n' > "$test_dir/critical/policy.conf"
-printf 'new\n' > "$test_dir/critical/new.conf"
-if bash scripts/monitor_integridade.sh check "$test_dir/manifest"; then
-  echo "Falha: adição não detectada"
-  exit 1
-fi
-
-echo "integrity scenarios: PASS"
-```
-
-### 3. Teste do firewall no container
-
-Construa a imagem e aplique as regras em um container descartável:
+O teste abaixo constrói a imagem do firewall, aplica o script em um container
+descartável com `NET_ADMIN` e verifica as políticas, o DNAT e a regra proxy →
+aplicação:
 
 ```bash
 docker build -t trabalhofinalsi-firewall:test .
@@ -174,85 +132,70 @@ docker run --rm --cap-add NET_ADMIN --entrypoint /bin/bash \
   '
 ```
 
-O teste confirma as políticas padrão `DROP`, o redirecionamento DNAT para o
-`lan_proxy` e a permissão restrita proxy → aplicação nas portas `80/443`.
+Esse teste verifica a instalação das regras; não substitui um teste de tráfego
+entre containers.
 
-## Validação do Compose
+### Estado dos serviços e comunicação
 
-```bash
-docker compose config --quiet
-```
-
-Para confirmar os serviços declarados:
-
-```bash
-docker compose config --services
-```
-
-O resultado esperado contém `firewall_ubuntu`, `proxy_web`, `backend_app` e
-`database`. Para validar também a construção da imagem:
-
-```bash
-docker compose build firewall_ubuntu
-```
-
-Depois dessas validações, os serviços podem ser iniciados com:
-
-```bash
-docker compose up -d --build
-```
-
-## Testes de integração e isolamento
-
-Com os serviços em execução, confirme o estado:
+Com o Compose em execução:
 
 ```bash
 docker compose ps
 docker exec fw_ubuntu cat /proc/sys/net/ipv4/ip_forward
-docker exec fw_ubuntu iptables -S FORWARD
-docker exec lan_proxy ip route
-docker exec lan_app ip route
-docker exec lan_db ip route
+docker exec fw_ubuntu iptables -S
+docker inspect lan_proxy --format '{{json .NetworkSettings.Networks}}'
+docker inspect lan_app --format '{{json .NetworkSettings.Networks}}'
+docker inspect lan_db --format '{{json .NetworkSettings.Networks}}'
 ```
 
-O encaminhamento deve retornar `1` no firewall e os containers devem possuir
-rotas apenas para as redes às quais pertencem (`lan_proxy` em `lan`, `lan_app`
-em `lan` e `lan_db`, e `lan_db` exclusivamente em `lan_db`).
-
-Teste os fluxos permitidos:
+O encaminhamento no firewall deve retornar `1`. A inspeção deve mostrar o
+proxy somente em `lan`, a aplicação em `lan` e `lan_db`, e o banco somente em
+`lan_db`. Verifique também a resposta completa pelo proxy:
 
 ```bash
-# Proxy -> aplicação: porta 80
-docker exec lan_proxy nc -z -w 3 192.168.10.5 80
-
-# Aplicação -> banco: porta 5432
-docker exec lan_app php -r \
-  '$s=@fsockopen("10.0.50.10",5432,$e,$m,5); exit($s===false ? 1 : 0);'
+curl -i http://localhost/
 ```
 
-Teste a movimentação lateral que deve ser bloqueada:
+O resultado `200` e a mensagem de conexão ao banco `OK` confirmam o caminho
+cliente → firewall/proxy → aplicação e a conexão TCP da aplicação ao banco.
+Essa última conexão é direta pela bridge `lan_db`, não uma regra de
+encaminhamento do firewall.
+
+### Monitor de integridade
+
+O script monitora arquivos predefinidos dentro do container do firewall e as
+políticas padrão `DROP`. Execute como root no container; a linha de base deve
+ser criada antes da verificação:
 
 ```bash
-if docker exec lan_proxy nc -z -w 3 10.0.50.10 5432; then
-  echo "Falha: proxy alcançou diretamente o banco"
-  exit 1
-fi
-echo "Bloqueio lateral: PASS"
+docker exec fw_ubuntu /home/devops/scripts/monitor_integridade.sh init
+docker exec fw_ubuntu /home/devops/scripts/monitor_integridade.sh check
 ```
 
-O resultado esperado é:
+O manifesto fica em `/var/lib/integridade.sha256` e o log em
+`/var/log/integridade.log`. `check` retorna código diferente de zero se os
+hashes divergirem, algum arquivo monitorado estiver ausente ou as políticas
+esperadas do firewall tiverem sido alteradas.
 
-- Proxy → aplicação: permitido;
-- Aplicação → banco na porta `5432`: permitido;
-- Proxy → banco: bloqueado;
-- Portas não autorizadas: bloqueadas.
+### Teste de carga HTTP
 
-## Próximos passos
+O script envia 3.000 requisições HTTP sequenciais. Por padrão, usa
+`127.0.0.1:80`; as variáveis `TARGET_HOST` e `TARGET_PORT` permitem escolher
+outro destino. Execute somente contra o laboratório ou um serviço autorizado:
 
-1. Substituir credenciais fixas por variáveis de ambiente ou Docker secrets.
-2. Adicionar healthchecks para os serviços.
-3. Executar scans autorizados de portas e registrar os contadores do firewall.
+```bash
+python3 test/stress/stress_test.py
+TARGET_HOST=localhost TARGET_PORT=80 python3 test/stress/stress_test.py
+```
 
-# FEEDBACK ROTINAS
-1. Arquitetura precisa ser vertical - firewall vai até DMZ 1, mas n comunica com restante, principalmente BD, fazer hardening de acord com as camadas
-2. DMZ 1, DMZ 2, LAN BANCO estão em redes diferentes, garantir comunicação entre cada componente
+O resumo apresenta sucessos, falhas e códigos HTTP observados. Não é um teste
+de carga concorrente nem um teste automatizado de desempenho.
+
+## Segurança e limitações
+
+As imagens e o Compose contêm credenciais fixas de desenvolvimento (`devops` /
+`ecommerce2026` e senha PostgreSQL `root_seguro`). O endereço de administração
+SSH também é um valor de exemplo (`203.0.113.45/32`). Não exponha este
+laboratório em uma rede não confiável nem reutilize esses valores; antes de
+qualquer uso real, substitua as credenciais por configuração segura e revise
+as regras, o acesso SSH e a configuração TLS.
