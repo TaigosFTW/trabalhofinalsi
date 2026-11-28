@@ -1,64 +1,116 @@
-version: '3.8'
-
 networks:
-  dmz_web:
+  lan:                     # rede interna comum ao firewall, nginx e eth0 do backend
+    driver: bridge
     ipam:
       config:
         - subnet: 192.168.10.0/24
-  dmz_app:
-    ipam:
-      config:
-        - subnet: 192.168.20.0/24
-  lan_db:
+  lan_db:                  # rede isolada exclusiva para eth1 do backend e o banco de dados
+    driver: bridge
+    internal: true         # bloqueia 100% de rota externa (impede exfiltracao de dados do banco)
     ipam:
       config:
         - subnet: 10.0.50.0/24
-services:
 
-firewall_ubuntu:
+services:
+  # -----------------------------------------------------------------
+  # Firewall – unico ponto de entrada da Internet (sem acesso a lan_db)
+  # -----------------------------------------------------------------
+  firewall_ubuntu:
     build: .
     container_name: fw_ubuntu
-    cap_add:
-      - NET_ADMIN
-ports:
-      - "2222:2222" #  PORTA DO SSH 
-      - "80:80"     # PORTA WEB EXTERNA
-      - "443:443"
-
-networks:
-      dmz_web:
+    cap_add: [NET_ADMIN]
+    sysctls:
+      net.ipv4.ip_forward: "1"
+    ports:
+      - "2222:2222"   # SSH (admin)
+      - "80:80"       # HTTP externo (DNAT para lan_proxy)
+      - "443:443"     # HTTPS externo (DNAT para lan_proxy)
+    networks:
+      lan:
         ipv4_address: 192.168.10.254
-      dmz_app:
-        ipv4_address: 192.168.20.254
-      lan_db:
-        ipv4_address: 10.0.50.254
-        
-#DMZ 1 DO PROXY E CACHE
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+      restart_policy:
+        condition: on-failure
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -x sshd >/dev/null && iptables -S INPUT | grep -q -- '-P INPUT DROP'"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
 
-proxy_web:
-    image: nginx:alpine
-    container_name: dmz1_proxy
+  # -----------------------------------------------------------------
+  # Proxy reverso (nginx) – unica rede lan
+  # -----------------------------------------------------------------
+  proxy_web:
+    build: ./docker/proxy
+    container_name: lan_proxy
+    depends_on:
+      - backend_app
     networks:
-      dmz_web:
+      lan:
         ipv4_address: 192.168.10.10
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+      restart_policy:
+        condition: on-failure
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
 
-#DMZ 2: SERVIDOR DA APLICAÇÃO (E-COMMERCE)
-
-backend_app:
-    image: php:8-apache
-    container_name: dmz2_app
+  # -----------------------------------------------------------------
+  # Aplicacao (e-commerce) – duas interfaces virtuais (eth0 e eth1)
+  # -----------------------------------------------------------------
+  backend_app:
+    build: ./docker/app
+    container_name: lan_app
+    depends_on:
+      - database
     networks:
-      dmz_app:
-        ipv4_address: 192.168.20.5
+      lan:
+        ipv4_address: 192.168.10.5   # eth0: comunicacao com o proxy
+      lan_db:
+        ipv4_address: 10.0.50.5      # eth1: acesso exclusivo ao banco
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 512M
+      restart_policy:
+        condition: on-failure
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
 
-# LAN: BANCO DE DADOS
-
-database:
-    image: postgres:15-alpine
+  # -----------------------------------------------------------------
+  # Banco de dados PostgreSQL – isolado apenas na rede lan_db
+  # -----------------------------------------------------------------
+  database:
+    build: ./docker/database
     container_name: lan_db
     environment:
       POSTGRES_PASSWORD: root_seguro
     networks:
       lan_db:
         ipv4_address: 10.0.50.10
-
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+      restart_policy:
+        condition: on-failure
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
