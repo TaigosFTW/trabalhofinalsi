@@ -22,4 +22,5 @@ RUN usermod -aG sudo devops
 COPY scripts/ /home/devops/scripts/
 RUN chmod +x /home/devops/scripts/*.sh && chown -R devops:devops /home/devops/scripts/
 
-CMD ["/bin/bash", "-c", "/home/devops/scripts/firewall.sh && exec /usr/sbin/sshd -D"]
+# Aplica o firewall, gera a linha de base SHA-256 (init), agenda check automatico a cada 60s e inicia o SSH
+CMD ["/bin/bash", "-c", "/home/devops/scripts/firewall.sh && /home/devops/scripts/monitor_integridade.sh init && (while true; do sleep 60; /home/devops/scripts/monitor_integridade.sh check >/dev/null 2>&1 || true; done) & exec /usr/sbin/sshd -D"]
