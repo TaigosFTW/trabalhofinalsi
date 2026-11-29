@@ -131,16 +131,15 @@ flowchart TD
 Execute dentro do container `fw_ubuntu` (ou a partir de outro container na rede `lan`):
 
 ```powershell
-# 1. ANTES do firewall (limpar regras temporariamente para tirar o print do estado sem proteção)
+# 1. ANTES do firewall (limpar regras temporariamente para tirar o print sem proteção)
 docker exec fw_ubuntu bash -c "iptables -P INPUT ACCEPT && iptables -F INPUT"
-docker exec fw_ubuntu nmap -p 22,80,443,2222,5432 127.0.0.1
-# -> Tire print: porta 2222 aparece OPEN sem filtro.
+docker run --rm --network trabalhofinalsi_lan --entrypoint nmap trabalhofinalsi-firewall_ubuntu -Pn -p 22,80,443,2222,5432 192.168.10.254
+# -> Tire print: porta 2222 aparece OPEN e 22/5432 aparecem CLOSED (sem filtro).
 
-# 2. DEPOIS do firewall (reaplicar o firewall.sh)
+# 2. DEPOIS do firewall (reaplicar o firewall.sh e escanear de fora do fw_ubuntu)
 docker exec fw_ubuntu /home/devops/scripts/firewall.sh
-# Scan vindo da rede lan (usando o IP do firewall 192.168.10.254):
-docker exec fw_ubuntu nmap -Pn -p 22,80,443,2222,5432 192.168.10.254
-# -> Tire print: portas 22, 2222, 5432 aparecem FILTERED (bloqueadas pelo DROP)!
+docker run --rm --network trabalhofinalsi_lan --entrypoint nmap trabalhofinalsi-firewall_ubuntu -Pn -p 22,80,443,2222,5432 192.168.10.254
+# -> Tire print: porta 80 aparece OPEN (DNAT para lan_proxy) e 22, 2222, 5432 aparecem FILTERED (DROP)!
 ```
 
 ### Evidência 2 — Tentativa Bloqueada de SSH como `root`
@@ -202,3 +201,5 @@ docker exec fw_ubuntu cat /var/log/integridade.log
 | **"Por que o `limit_req_zone` no Nginx usa `50r/s` na vitrine e `10r/s` no checkout?"** | *"Para respeitar cenários reais de **CGNAT (operadoras 4G/5G)** e **Wi-Fi corporativo**, onde vários clientes legítimos compartilham o mesmo IP público. A vitrine fica folgada (evitando falsos positivos) e `/login` e `/checkout` ficam mais rígidos contra bots, retornando HTTP `429`."* |
 | **"Como vocês impedem exfiltração de dados de cartão?"** | *"Em duas camadas: na **rede**, `lan_db` tem `internal: true` (sem *default gateway*, o banco não acessa a Internet) e o firewall usa `OUTPUT DROP`. Na **regra de negócio (PCI-DSS / NIC.br)**, nunca armazenamos número/CVV no banco próprio — usamos tokenização via gateway certificado."* |
 | **"Por que vocês criaram as chaves GPG em `/tmp` na demonstração?"** | *"Apenas no laboratório para simular dois administradores isolados no mesmo container sem sujar `/home/devops/scripts`. Em produção, **nunca** se usa `/tmp` (permissão `1777`); as chaves ficam em `~/.gnupg` com permissão `700` e o arquivo em texto puro é apagado após gerar o `.asc`."* |
+| **"O `lan_app` funciona como roteador entre `lan` e `lan_db`?"** | *"Não — ele mantém `ip_forward=0` (é um **dual-homed host**, não um roteador). A conexão HTTP termina na `eth0` e o próprio PHP abre uma nova conexão TCP pela `eth1` direto na bridge `lan_db`. Pacotes do proxy jamais são roteados para o banco."* |
+| **"E o gateway padrão (`192.168.10.1`) de `lan_proxy` e `lan_app` na rede `lan`?"** | *"É uma limitação de laboratório do Docker bridge (para o `fw_ubuntu` publicar as portas `80/443/2222` no host). O ativo mais crítico (`lan_db`) já foi blindado com `internal: true` (zero gateway). Em **produção real** (VPC/Cloud ou switches físicos), isso não ocorre: as *Route Tables* das sub-redes privadas não apontam para a Internet e forçam 100% do *egress* a passar pelo firewall. Como melhoria futura no lab, basta criar uma rede de borda separada só para o `fw_ubuntu` e marcar também a `lan` com `internal: true`."* |
