@@ -121,6 +121,7 @@ flowchart TD
 |---|---|---|
 | `Port` | `2222` (alterado da padrão `22`) | Reduz ruído de varreduras automatizadas e bots que miram a porta 22. |
 | `PermitRootLogin` | `no` | Impede login remoto direto como `root`; obriga uso do usuário `devops` com `sudo` (rastreabilidade e menor privilégio). |
+| `AllowUsers` | `devops` | Lista branca estrita: apenas o usuário `devops` pode autenticar via SSH; todas as demais contas do sistema são bloqueadas. |
 | Usuário administrativo | `devops` (grupo `sudo`) | Separação de privilégios; em produção, substituir senha fixa por autenticação exclusiva via chave SSH (`PasswordAuthentication no`). |
 
 ---
